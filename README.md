@@ -4,6 +4,8 @@
 
 給使用者看的說明在 [使用說明.md](使用說明.md)，這份是給開發的人看的。
 
+**下載安裝檔：** 到 [Releases](https://github.com/Li732375/MusicTrimmer/releases/latest) 下載 `MusicTrimmer-1.1.apk`，安裝步驟請看同一頁的安裝引導 PDF。
+
 - 支援 Android 10（API 29）以上
 - App 本身不使用任何外部函式庫，APK 約 48 KB
 - 能打開手機支援解碼的格式（MP3、M4A、WAV、FLAC、OGG 等），存成 M4A（AAC，雙聲道約 192 kbps）
@@ -57,3 +59,7 @@
 
 - Eagle Li：提出需求、決定方向、在實體手機上試用並回報問題
 - Claude：撰寫程式、介面設計、測試與說明文件
+
+## 授權
+
+[MIT License](LICENSE)
