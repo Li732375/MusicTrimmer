@@ -1,0 +1,337 @@
+package app.musictrimmer
+
+import android.content.ContentUris
+import android.content.Context
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.util.Log
+import app.musictrimmer.audio.AudioDecoder
+import app.musictrimmer.audio.ClipExporter
+import app.musictrimmer.audio.DecodedAudio
+import app.musictrimmer.audio.Job
+import app.musictrimmer.audio.PcmPlayer
+import app.musictrimmer.audio.SavedClip
+import app.musictrimmer.audio.Selection
+import app.musictrimmer.audio.UserFacingException
+import app.musictrimmer.audio.spokenLength
+import java.io.File
+import java.text.Collator
+import java.util.concurrent.CancellationException
+
+class Song(val uri: Uri, val title: String, val detail: String)
+
+enum class Screen { HOME, CHOOSE, LOADING, EDIT, SAVING, DONE }
+
+data class UiState(
+    val screen: Screen = Screen.HOME,
+    val progress: Int = 0,
+    /** null 表示還在尋找。 */
+    val songs: List<Song>? = null,
+    val songName: String = "",
+    val peaks: FloatArray = FloatArray(0),
+    val selection: Selection = Selection.whole(Selection.MIN_MS),
+    val stepMs: Long = 1_000,
+    val unsaved: Boolean = false,
+    val playing: Boolean = false,
+    val positionMs: Long = 0,
+    val muted: Boolean = false,
+    val saved: SavedClip? = null,
+    val error: String? = null,
+)
+
+/**
+ * App 的狀態與動作，和畫面分開；旋轉螢幕時由 Activity 保留下來。
+ * 公開的函式都只在主執行緒呼叫，解碼、播放、存檔則在背景執行緒進行。
+ */
+class Trimmer(private val app: Context) {
+
+    var onChange: (() -> Unit)? = null
+    var state = UiState()
+        private set
+    val canUndo get() = history.isNotEmpty()
+
+    private val main = Handler(Looper.getMainLooper())
+    private val audioManager = app.getSystemService(AudioManager::class.java)
+    private val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        .setAudioAttributes(PcmPlayer.attributes)
+        .setOnAudioFocusChangeListener { change ->
+            // 來電等情況：停下來，由使用者決定要不要再聽
+            if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) stop()
+        }
+        .build()
+
+    private var audio: DecodedAudio? = null
+    private var workJob: Job? = null
+    private var playJob: Job? = null
+    private var dragOrigin: Selection? = null
+    private val history = ArrayList<Selection>()
+
+    init {
+        deleteTempFiles()
+    }
+
+    // ---- 選音樂 ----
+
+    /** 列出手機裡的歌；需要先取得讀取音樂的權限。 */
+    fun choose() {
+        reset()
+        set(UiState(screen = Screen.CHOOSE))
+        workJob = run(
+            work = { findSongs() },
+            done = { set(state.copy(songs = it)) },
+            failed = { e ->
+                Log.w("MusicTrimmer", "Cannot list songs", e)
+                set(state.copy(songs = emptyList()))
+            },
+        )
+    }
+
+    private fun findSongs(): List<Song> {
+        val base = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val columns = arrayOf("_id", "title", "artist", "duration")
+        val songs = ArrayList<Song>()
+        app.contentResolver.query(
+            base, columns, "is_ringtone=0 AND is_notification=0 AND is_alarm=0 AND duration>${Selection.MIN_MS}",
+            null, null,
+        )?.use {
+            while (it.moveToNext()) {
+                val artist = it.getString(2)?.takeIf { a -> a != MediaStore.UNKNOWN_STRING }
+                val length = "約 " + spokenLength(it.getLong(3)) // 系統對 VBR MP3 只是估計
+                songs += Song(
+                    ContentUris.withAppendedId(base, it.getLong(0)),
+                    it.getString(1) ?: "沒有名字的音樂",
+                    if (artist == null) length else "$artist，$length",
+                )
+            }
+        }
+        val collator = Collator.getInstance() // 依手機語言排序
+        return songs.sortedWith { a, b -> collator.compare(a.title, b.title) }
+    }
+
+    fun open(uri: Uri, title: String? = null) {
+        reset()
+        set(UiState(screen = Screen.LOADING, songName = title ?: songName(uri)))
+        workJob = run(
+            work = { job ->
+                val target = File.createTempFile(TEMP_PREFIX, ".pcm", tempDir)
+                try {
+                    AudioDecoder.decode(app, uri, target, job, progressReporter(job))
+                } catch (e: Exception) {
+                    target.delete()
+                    throw e
+                }
+            },
+            done = { decoded ->
+                audio = decoded
+                set(state.copy(
+                    screen = Screen.EDIT, peaks = decoded.peaks, selection = Selection.whole(decoded.durationMs),
+                ))
+            },
+            failed = { e ->
+                Log.w("MusicTrimmer", "Cannot open", e)
+                val message = when {
+                    e is UserFacingException -> e.message
+                    spaceIsLow() -> "手機空間不夠。請先刪除一些不要的照片或影片，再試一次。"
+                    else -> "這個檔案打不開，可能已經損壞，或手機不支援。請選另一個檔案。"
+                }
+                goHome()
+                set(state.copy(error = message))
+            },
+        )
+    }
+
+    fun goHome() {
+        reset()
+        set(UiState())
+    }
+
+    private fun reset() {
+        stop()
+        workJob?.cancel()
+        deleteTempFiles()
+        audio = null
+        history.clear()
+    }
+
+    // ---- 調整段落：每次改完都立刻試聽 ----
+
+    fun nudgeStart(direction: Int) =
+        change(state.selection.let { it.moveStart(it.startMs + direction * state.stepMs) }, isEnd = false)
+
+    fun nudgeEnd(direction: Int) =
+        change(state.selection.let { it.moveEnd(it.endMs + direction * state.stepMs) }, isEnd = true)
+
+    fun startHere() = change(state.selection.placeStart(state.positionMs), isEnd = false)
+    fun endHere() = change(state.selection.placeEnd(state.positionMs), isEnd = true)
+
+    fun setStep(ms: Long) = set(state.copy(stepMs = ms))
+
+    fun beginDrag() {
+        stop()
+        dragOrigin = state.selection
+    }
+
+    fun dragTo(ms: Long, isEnd: Boolean) = set(
+        state.copy(selection = state.selection.let { if (isEnd) it.moveEnd(ms) else it.moveStart(ms) })
+    )
+
+    fun finishDrag(isEnd: Boolean) {
+        val dragged = state.selection
+        state = state.copy(selection = dragOrigin ?: return)
+        dragOrigin = null
+        change(dragged, isEnd)
+    }
+
+    fun undo() {
+        if (history.isEmpty()) return
+        stop()
+        val previous = history.removeAt(history.size - 1)
+        set(state.copy(selection = previous, unsaved = canUndo))
+    }
+
+    private fun change(new: Selection, isEnd: Boolean) {
+        if (new == state.selection) return
+        history.add(state.selection)
+        if (history.size > 100) history.removeAt(0)
+        set(state.copy(selection = new, unsaved = true))
+        // 改開始點：從新的開頭播。改結束點：只播最後幾秒，馬上知道停在哪裡。
+        val from = if (isEnd) maxOf(new.startMs, new.endMs - END_PREVIEW_MS) else new.startMs
+        play(from, new.endMs, settleMs = 250)
+    }
+
+    // ---- 試聽 ----
+
+    fun playClip() = play(state.selection.startMs, state.selection.endMs)
+    fun playSongFrom(ms: Long) = play(ms, state.selection.totalMs)
+
+    private fun play(fromMs: Long, toMs: Long, settleMs: Long = 0) {
+        val source = audio ?: return
+        playJob?.cancel()
+        if (audioManager.requestAudioFocus(focusRequest) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            stop()
+            set(state.copy(error = "現在不能播放，可能正在通話中。請等一下再試。"))
+            return
+        }
+        val muted = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
+        set(state.copy(playing = true, positionMs = fromMs, muted = muted))
+        playJob = run(
+            work = { job ->
+                Thread.sleep(settleMs) // 連續按按鈕時，只播最後一次
+                job.check()
+                PcmPlayer.play(source, fromMs, toMs, job) { ms ->
+                    main.post { if (!job.cancelled) set(state.copy(positionMs = ms)) }
+                }
+            },
+            done = { stop() },
+            failed = {
+                stop()
+                set(state.copy(error = "聲音播不出來。請關掉其他正在播放的程式，再試一次。"))
+            },
+        )
+    }
+
+    fun stop() {
+        playJob?.cancel()
+        playJob = null
+        audioManager.abandonAudioFocusRequest(focusRequest)
+        if (state.playing) set(state.copy(playing = false, muted = false))
+    }
+
+    // ---- 存檔 ----
+
+    fun save(name: String) {
+        val source = audio ?: return
+        if (state.screen != Screen.EDIT) return // 連按兩下只存一次
+        stop()
+        val selection = state.selection
+        set(state.copy(screen = Screen.SAVING, progress = 0))
+        workJob = run(
+            work = { job -> ClipExporter.export(app, source, selection, name, job, progressReporter(job)) },
+            done = { clip -> set(state.copy(screen = Screen.DONE, saved = clip, unsaved = false)) },
+            failed = { e ->
+                Log.w("MusicTrimmer", "Cannot save", e)
+                set(state.copy(
+                    screen = Screen.EDIT,
+                    error =
+                        if (spaceIsLow()) "手機空間不夠，沒有存成功。您選好的段落還在，清出空間後再按一次「存起來」。"
+                        else "沒有存成功。您選好的段落還在，請再按一次「存起來」。",
+                ))
+            },
+        )
+    }
+
+    fun backToEdit() {
+        stop()
+        workJob?.cancel()
+        set(state.copy(screen = Screen.EDIT))
+    }
+
+    fun dismissError() = set(state.copy(error = null))
+
+    fun close() {
+        onChange = null
+        reset()
+    }
+
+    // ---- 其他 ----
+
+    private fun set(new: UiState) {
+        state = new
+        onChange?.invoke()
+    }
+
+    /** 在背景執行 [work]，結果回到主執行緒；取消後就不再回報任何結果。 */
+    private fun <T> run(work: (Job) -> T, done: (T) -> Unit, failed: (Exception) -> Unit): Job {
+        val job = Job()
+        Thread {
+            try {
+                val result = work(job)
+                main.post { if (!job.cancelled) done(result) }
+            } catch (_: CancellationException) {
+            } catch (e: Exception) {
+                main.post { if (!job.cancelled) failed(e) }
+            }
+        }.start()
+        return job
+    }
+
+    private fun progressReporter(job: Job): (Float) -> Unit {
+        var last = 0
+        return { fraction ->
+            val percent = (fraction * 100).toInt()
+            if (percent != last) {
+                last = percent
+                main.post { if (!job.cancelled) set(state.copy(progress = percent)) }
+            }
+        }
+    }
+
+    private fun songName(uri: Uri): String {
+        val name = try {
+            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        } catch (_: Exception) {
+            null
+        }
+        return name?.substringBeforeLast('.')?.ifBlank { null } ?: "我的音樂"
+    }
+
+    /** 不放在快取資料夾，否則手機空間緊張時，系統會在使用中把它清掉。 */
+    private val tempDir get() = app.noBackupFilesDir
+
+    private fun spaceIsLow() = tempDir.usableSpace < 20L * 1024 * 1024
+
+    private fun deleteTempFiles() {
+        tempDir.listFiles()?.forEach { if (it.name.startsWith(TEMP_PREFIX)) it.delete() }
+    }
+
+    private companion object {
+        const val TEMP_PREFIX = "decoded"
+        const val END_PREVIEW_MS = 3_000L
+    }
+}

@@ -1,0 +1,10 @@
+<resources>
+    <color name="bg">#FFFFFF</color>
+    <color name="text">#14191C</color>
+    <color name="start">#0B4F6C</color>
+    <color name="on_start">#FFFFFF</color>
+    <color name="end">#8A3B00</color>
+    <color name="on_end">#FFFFFF</color>
+    <color name="panel">#E9F0F3</color>
+    <color name="outline">#5B686F</color>
+</resources>

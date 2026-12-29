@@ -1,0 +1,406 @@
+package app.musictrimmer
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.os.Build
+import android.os.Bundle
+import android.provider.DocumentsContract
+import android.text.InputType
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
+import android.widget.BaseAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.ScrollView
+import android.widget.TextView
+import app.musictrimmer.audio.ClipExporter
+import app.musictrimmer.audio.Selection
+import app.musictrimmer.audio.formatTime
+import app.musictrimmer.audio.spokenLength
+
+class MainActivity : Activity() {
+
+    private lateinit var trimmer: Trimmer
+    private lateinit var ui: Ui
+    private lateinit var root: FrameLayout
+    private var shown: Screen? = null
+    private var refresh: () -> Unit = {}
+    private var dialog: AlertDialog? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_MUSIC // 音量鍵永遠調音樂音量
+        ui = Ui(this)
+        root = FrameLayout(this)
+        if (Build.VERSION.SDK_INT >= 30) root.setOnApplyWindowInsetsListener { view, insets ->
+            val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            view.setPadding(i.left, i.top, i.right, i.bottom)
+            insets
+        }
+        setContentView(root)
+        @Suppress("DEPRECATION")
+        trimmer = lastNonConfigurationInstance as Trimmer? ?: Trimmer(applicationContext)
+        trimmer.onChange = ::render
+        render()
+    }
+
+    @Deprecated("零函式庫版本用它在旋轉螢幕時保留狀態")
+    override fun onRetainNonConfigurationInstance(): Any = trimmer
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) trimmer.stop()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        dialog?.dismiss()
+        trimmer.onChange = null
+        if (!isChangingConfigurations) trimmer.close()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        when (trimmer.state.screen) {
+            @Suppress("DEPRECATION")
+            Screen.HOME -> super.onBackPressed()
+            Screen.CHOOSE, Screen.LOADING -> trimmer.goHome()
+            Screen.EDIT -> leaveEdit(trimmer::goHome)
+            Screen.SAVING, Screen.DONE -> trimmer.backToEdit()
+        }
+    }
+
+    /** 換頁時才重建畫面，其餘只更新內容。 */
+    private fun render() {
+        val state = trimmer.state
+        if (shown != state.screen) {
+            shown = state.screen
+            root.removeAllViews()
+            root.addView(
+                when (state.screen) {
+                    Screen.HOME -> home()
+                    Screen.CHOOSE -> choose()
+                    Screen.LOADING -> progress("正在打開音樂…", state.songName, trimmer::goHome)
+                    Screen.EDIT -> edit()
+                    Screen.SAVING -> progress("正在存檔…", "請稍等一下，不要關掉。", trimmer::backToEdit)
+                    Screen.DONE -> done()
+                }
+            )
+        }
+        refresh()
+        val error = state.error
+        if (error != null && dialog?.isShowing != true) {
+            showDialog("出了一點問題", ui.label(error), okButton())
+            dialog?.setOnDismissListener { if (!isChangingConfigurations) trimmer.dismissError() }
+        }
+    }
+
+    // ---- 選檔案 ----
+
+    private val musicPermission =
+        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
+        else Manifest.permission.READ_EXTERNAL_STORAGE
+
+    private fun pick() {
+        trimmer.stop()
+        if (checkSelfPermission(musicPermission) == PackageManager.PERMISSION_GRANTED) trimmer.choose()
+        else requestPermissions(arrayOf(musicPermission), 1)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, results: IntArray) {
+        if (results.isEmpty()) return // 使用者還沒回答就被打斷
+        if (results[0] == PackageManager.PERMISSION_GRANTED) trimmer.choose() else pickFile()
+    }
+
+    /** 備用方式：不允許讀取音樂，或清單裡找不到時，用系統的檔案挑選器。 */
+    private fun pickFile() {        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*")
+            .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/*", "application/ogg"))
+            // 直接開在「下載」，否則會先看到常常是空的「最近」
+            .putExtra(
+                DocumentsContract.EXTRA_INITIAL_URI,
+                DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download"),
+            )
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, 1)
+        } catch (_: ActivityNotFoundException) {
+            showDialog("找不到檔案程式", ui.label("這支手機沒有可以選檔案的程式，請先安裝「檔案」App。"), okButton())
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (resultCode == RESULT_OK) data?.data?.let { trimmer.open(it) }
+    }
+
+    // ---- 首頁 ----
+
+    private fun home(): View {
+        refresh = {}
+        val steps = ui.column(
+            10,
+            ui.label("1. 選一首音樂", 22f, true),
+            ui.label("2. 選要留下的段落，邊調邊聽", 22f, true),
+            ui.label("3. 存起來", 22f, true),
+        ).also { it.background = ui.box(ui.panel) }
+        return page(
+            ui.label("音樂裁剪", 34f, true),
+            ui.label("把喜歡的一段音樂剪下來。只要三步："),
+            ui.pad(steps, 20, 18),
+            ui.label("原本的歌不會被改到，請放心試。"),
+            ui.button("選擇音樂", "♪", primary = true, ::pick).apply { minHeight = ui.dp(88); textSize = 26f },
+            ui.button("怎麼用？", onClick = ::help),
+        )
+    }
+
+    // ---- 歌曲清單 ----
+
+    private fun choose(): View {
+        val message = ui.label("")
+        val list = ListView(this)
+        refresh = {
+            val songs = trimmer.state.songs
+            message.text = when {
+                songs == null -> "正在找手機裡的音樂…"
+                songs.isEmpty() -> "清單裡沒有音樂。請按「從資料夾找」。"
+                else -> "找到 ${songs.size} 首。點一下要剪的歌。"
+            }
+            if (songs != null && list.adapter == null) {
+                list.adapter = SongAdapter(songs)
+                list.isFastScrollEnabled = songs.size > 30
+                list.setOnItemClickListener { _, _, position, _ -> songs[position].let { trimmer.open(it.uri, it.title) } }
+            }
+        }
+        val top = ui.column(
+            10, ui.row(ui.button("回首頁", "←", onClick = trimmer::goHome), ui.button("從資料夾找", onClick = ::pickFile)),
+            ui.label("選一首音樂", 26f, true), message,
+        )
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(ui.pad(top, 20, 8), MATCH_PARENT, WRAP_CONTENT)
+            addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        }
+    }
+
+    private inner class SongAdapter(private val songs: List<Song>) : BaseAdapter() {
+        override fun getCount() = songs.size
+        override fun getItem(position: Int) = songs[position]
+        override fun getItemId(position: Int) = position.toLong()
+        override fun getView(position: Int, recycled: View?, parent: ViewGroup): View {
+            val row = recycled as LinearLayout?
+                ?: ui.pad(ui.column(2, ui.label("", 22f, true), ui.label("")), 24, 14) as LinearLayout
+            (row.getChildAt(0) as TextView).text = songs[position].title
+            (row.getChildAt(1) as TextView).text = songs[position].detail
+            return row
+        }
+    }
+
+    // ---- 進度 ----
+    private fun progress(title: String, detail: String, cancel: () -> Unit): View {
+        val percent = ui.label("", 22f, true)
+        val bar = ui.progressBar()
+        refresh = {
+            bar.progress = trimmer.state.progress
+            percent.text = "完成 ${trimmer.state.progress}%"
+        }
+        return page(
+            ui.label(title, 26f, true), ui.label(detail),
+            bar.apply { minimumHeight = ui.dp(28) }, percent, ui.button("取消", onClick = cancel),
+        )
+    }
+
+    // ---- 編輯 ----
+
+    private fun edit(): View {
+        val songName = ui.label(trimmer.state.songName).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val wave = WaveformView(this, ui, trimmer).apply { minimumHeight = ui.dp(216) }
+        val status = ui.label("").apply { minLines = 2; isFallbackLineSpacing = false }
+        val start = TimeCard("開始", ui.start, "從現在聽到的地方開始", trimmer::nudgeStart, trimmer::startHere)
+        val end = TimeCard("結束", ui.end, "到現在聽到的地方結束", trimmer::nudgeEnd, trimmer::endHere)
+        val steps = longArrayOf(10_000, 1_000, 100).map { ms -> ms to ui.button("") { trimmer.setStep(ms) } }
+        val whole = ui.button("從頭聽整首歌", "▶") { trimmer.playSongFrom(0) }
+        val undo = ui.button("回到上一步", "↶", onClick = trimmer::undo)
+        val length = ui.label("", 22f, true)
+        val listen = ui.button("試聽", "▶") { if (trimmer.state.playing) trimmer.stop() else trimmer.playClip() }
+        val save = ui.button("存起來", "✓", primary = true, ::askName)
+
+        refresh = {
+            val state = trimmer.state
+            val s = state.selection
+            wave.invalidate()
+            status.text = when {
+                state.muted -> "手機音量是 0，請按手機側邊的音量鍵調大聲。"
+                state.playing -> "正在播放 ${formatTime(state.positionMs)}"
+                else -> "拖拉「開始」和「結束」，會馬上播給您聽。"
+            }
+            val canShorten = s.lengthMs > Selection.MIN_MS
+            start.update(s.startMs, state.stepMs, s.startMs > 0, canShorten, state.playing)
+            end.update(s.endMs, state.stepMs, canShorten, s.endMs < s.totalMs, state.playing)
+            for ((ms, button) in steps) {
+                val selected = ms == state.stepMs
+                if (button.isSelected != selected || button.text.isEmpty()) {
+                    button.isSelected = selected
+                    ui.caption(button, stepName(ms), if (selected) "✓" else "")
+                    ui.paint(button, selected)
+                }
+            }
+            ui.enable(undo, trimmer.canUndo)
+            length.text = "會留下 ${spokenLength(s.lengthMs)}"
+            ui.caption(listen, if (state.playing) "停止" else "試聽", if (state.playing) "■" else "▶")
+        }
+
+        val top = ui.row(ui.button("換一首", "←") { leaveEdit(::pick) }, ui.button("怎麼用？", onClick = ::help))
+        val content = ui.column(
+            14,
+            ui.label("選要留下的段落", 26f, true), songName, wave, status, whole,
+            start.view, end.view,
+            ui.label("每按一次移動多少？"), ui.row(*steps.map { it.second }.toTypedArray()),
+            undo,
+        )
+        val bottom = ui.column(8, length, ui.row(listen, save)).apply { setBackgroundColor(ui.panel) }
+
+        // 最重要的兩個動作固定在下面，永遠看得到
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(ui.pad(top, 20, 8), MATCH_PARENT, WRAP_CONTENT)
+            addView(
+                ScrollView(context).apply { addView(ui.pad(content, 20, 8)) },
+                LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f),
+            )
+            addView(ui.pad(bottom, 20, 12), MATCH_PARENT, WRAP_CONTENT)
+        }
+    }
+
+    private fun stepName(ms: Long) = if (ms < 1000) "0.${ms / 100} 秒" else "${ms / 1000} 秒"
+
+    private inner class TimeCard(
+        private val name: String, color: Int, hereText: String, nudge: (Int) -> Unit, here: () -> Unit,
+    ) {
+        private val time = ui.label("", 26f, true).apply { gravity = Gravity.END }
+        private val earlier = ui.button("") { nudge(-1) }
+        private val later = ui.button("") { nudge(1) }
+        private val hereButton = ui.button(hereText, onClick = here)
+        val view: View = ui.pad(
+            ui.column(12, ui.row(ui.label(name, 26f, true, color), time), ui.row(earlier, later), hereButton), 16, 14,
+        ).apply { background = ui.box(getColor(R.color.bg), color) }
+
+        fun update(ms: Long, stepMs: Long, canGoBack: Boolean, canGoForward: Boolean, hearing: Boolean) {
+            time.text = formatTime(ms)
+            val step = stepName(stepMs)
+            earlier.text = "早 $step"
+            earlier.contentDescription = "${name}提早 $step"
+            later.text = "晚 $step"
+            later.contentDescription = "${name}延後 $step"
+            ui.enable(earlier, canGoBack)
+            ui.enable(later, canGoForward)
+            ui.enable(hereButton, hearing)
+        }
+    }
+
+    private fun leaveEdit(leave: () -> Unit) {
+        if (!trimmer.state.unsaved) return leave()
+        trimmer.stop()
+        showDialog(
+            "還沒存檔，要離開嗎？", ui.label("離開後，您選好的段落會不見。原本的歌不受影響。"),
+            ui.button("繼續裁剪", primary = true) { dialog?.dismiss() },
+            ui.button("不存了，離開") { dialog?.dismiss(); leave() },
+        )
+    }
+
+    private fun askName() {
+        trimmer.stop()
+        val name = EditText(this).apply {
+            setText("${trimmer.state.songName}（剪輯）")
+            textSize = 22f
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            contentDescription = "音樂名稱"
+        }
+        val body = ui.column(
+            12, ui.label("長度 ${spokenLength(trimmer.state.selection.lengthMs)}。名字不改也可以，直接按「存檔」。"), name,
+        )
+        showDialog(
+            "取個名字", body,
+            ui.button("存檔", "✓", primary = true) { dialog?.dismiss(); trimmer.save(name.text.toString()) },
+            ui.button("先不要") { dialog?.dismiss() },
+        )
+    }
+
+    // ---- 完成 ----
+
+    private fun done(): View {
+        val clip = trimmer.state.saved!!
+        val info = ui.column(
+            8, ui.label(clip.displayName, 22f, true),
+            ui.label("放在手機的「Music」資料夾，裡面的「${ClipExporter.FOLDER}」。"),
+        ).also { it.background = ui.box(ui.panel) }
+        val listen = ui.button("再聽一次", "▶") { if (trimmer.state.playing) trimmer.stop() else trimmer.playClip() }
+        val muted = ui.label("手機音量是 0，請按手機側邊的音量鍵調大聲。", bold = true)
+        refresh = {
+            val playing = trimmer.state.playing
+            ui.caption(listen, if (playing) "停止" else "再聽一次", if (playing) "■" else "▶")
+            muted.visibility = if (trimmer.state.muted) View.VISIBLE else View.GONE
+        }
+        return page(
+            ui.label("✓ 存好了！", 34f, true), ui.pad(info, 20, 18), listen, muted,
+            ui.button("分享給親友", primary = true) {
+                trimmer.stop()
+                val share = Intent(Intent.ACTION_SEND).setType(ClipExporter.MIME)
+                    .putExtra(Intent.EXTRA_STREAM, clip.uri)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                startActivity(Intent.createChooser(share, "分享給誰？"))
+            },
+            ui.button("這首歌再剪一段", onClick = trimmer::backToEdit),
+            ui.button("剪另一首歌", "♪", onClick = ::pick),
+            ui.button("回到首頁", onClick = trimmer::goHome),
+        )
+    }
+
+    // ---- 共用 ----
+
+    private fun page(vararg children: View): View =
+        ScrollView(this).apply { addView(ui.pad(ui.column(18, *children), 24, 24)) }
+
+    private fun okButton() = ui.button("知道了", primary = true) { dialog?.dismiss() }
+
+    private fun showDialog(title: String, body: View, vararg buttons: Button) {
+        dialog?.dismiss()
+        dialog = AlertDialog.Builder(this)
+            .setView(page(ui.label(title, 26f, true), body, *buttons))
+            .show()
+    }
+
+    private fun help() {
+        fun item(title: String, body: String) = ui.column(2, ui.label(title, 22f, true), ui.label(body))
+        showDialog(
+            "怎麼用",
+            ui.column(
+                16,
+                item("最簡單的方法", "按「從頭聽整首歌」。聽到想要的開頭，按「從現在聽到的地方開始」；聽到想要的結尾，按「到現在聽到的地方結束」。"),
+                item("想跳到後面聽", "點一下波形，就從那裡播放。"),
+                item("用拖的", "用手指左右拖「開始」或「結束」，放開就會播給您聽。"),
+                item("微調", "按「早 1 秒」「晚 1 秒」慢慢調整。"),
+                item("調錯了", "按「回到上一步」。"),
+                item("會不會弄壞原本的歌？", "不會。剪好的音樂會另外存成新檔案。"),
+            ),
+            okButton(),
+        )
+    }
+}
