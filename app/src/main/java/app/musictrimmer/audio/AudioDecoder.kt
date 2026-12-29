@@ -7,6 +7,8 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -48,15 +50,19 @@ object AudioDecoder {
                 if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
 
             val neededBytes = durationUs / 1_000_000 * PcmSink.MAX_RATE * 4 + SPARE_BYTES
-            if (context.cacheDir.usableSpace < neededBytes) {
-                throw UserFacingException("手機空間不夠。請先刪除一些不要的照片或影片，再試一次。")
+            fun checkSpace(bytes: Long) {
+                if (context.noBackupFilesDir.usableSpace < bytes) {
+                    throw UserFacingException("手機空間不夠。請先刪除一些不要的照片或影片，再試一次。")
+                }
             }
+            checkSpace(neededBytes)
 
             val decoder = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
             codec = decoder
             return target.outputStream().buffered(1 shl 16).use { out ->
                 var sink: PcmSink? = null
                 var shorts = ShortArray(0)
+                var nextSpaceCheck = 0L
                 decoder.runToEnd(format, 0, job, object : CodecWork {
                     private lateinit var output: MediaFormat
 
@@ -86,12 +92,13 @@ object AudioDecoder {
                             else AudioFormat.ENCODING_PCM_16BIT
                         if (shorts.size < info.size) shorts = ShortArray(info.size)
                         val count = toShorts(buffer, encoding, shorts)
-                        val s = sink ?: PcmSink(
-                            out,
-                            output.getInteger(MediaFormat.KEY_SAMPLE_RATE),
-                            output.getInteger(MediaFormat.KEY_CHANNEL_COUNT),
-                        ).also { sink = it }
+                        val s = sink ?: newSink(out, output).also { sink = it }
                         s.write(shorts, count)
+                        // 檔案寫的長度可能是假的，邊解邊看，不把手機塞滿
+                        if (s.frames >= nextSpaceCheck) {
+                            checkSpace(SPARE_BYTES)
+                            nextSpaceCheck = s.frames + SPACE_CHECK_FRAMES
+                        }
                         if (durationUs > 0) {
                             onProgress((info.presentationTimeUs.toFloat() / durationUs).coerceIn(0f, 1f))
                         }
@@ -108,6 +115,14 @@ object AudioDecoder {
             codec?.release()
             extractor.release()
         }
+    }
+
+    /** 檔案裡寫的數字不能全信：離譜的取樣率會讓轉換後的資料大到用光記憶體。 */
+    private fun newSink(out: OutputStream, format: MediaFormat): PcmSink {
+        val rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        if (rate !in 4_000..768_000 || channels !in 1..32) throw IOException("Bad format: $rate Hz, $channels channels")
+        return PcmSink(out, rate, channels)
     }
 
     private fun toShorts(buffer: ByteBuffer, encoding: Int, into: ShortArray): Int {
@@ -142,4 +157,5 @@ object AudioDecoder {
     private const val ENCODING_24BIT = 21
     private const val ENCODING_32BIT = 22
     private const val SPARE_BYTES = 50L * 1024 * 1024
+    private const val SPACE_CHECK_FRAMES = 2_000_000L // 最多約 8 MB
 }

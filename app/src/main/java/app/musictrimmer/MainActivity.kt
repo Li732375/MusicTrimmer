@@ -177,7 +177,8 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (resultCode == RESULT_OK) data?.data?.let { trimmer.open(it) }
+        // 只收別的 App 正式分享的檔案，不收直接指向路徑的
+        if (resultCode == RESULT_OK) data?.data?.takeIf { it.scheme == "content" }?.let { trimmer.open(it) }
     }
 
     // ---- 首頁 ----

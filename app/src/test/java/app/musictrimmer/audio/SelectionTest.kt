@@ -34,5 +34,7 @@ class SelectionTest {
         assertEquals("a b", safeFileName(" a/b "))
         assertEquals("我的音樂", safeFileName(" ?? "))
         assertEquals("望春風", safeFileName("望春風"))
+        assertEquals("gpj.exe", safeFileName("\u202Egpj.exe"))
+        assertEquals("a" + "🎵".repeat(29), safeFileName("a" + "🎵".repeat(40)))
     }
 }

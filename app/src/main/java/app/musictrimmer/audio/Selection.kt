@@ -53,8 +53,9 @@ fun spokenLength(ms: Long): String {
     }
 }
 
-/** 去掉檔名不能用的字元；空白時給預設名稱。 */
+/** 去掉檔名不能用的字元，和會把文字反過來、用來偽裝檔名的隱形字元；空白時給預設名稱。 */
 fun safeFileName(raw: String): String =
     raw.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), " ")
-        .trim().trimStart('.').take(60).trim()
+        .replace(Regex("[\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]"), "")
+        .trim().trimStart('.').take(60).dropLastWhile { it.isHighSurrogate() }.trim() // 不留半個表情符號
         .ifEmpty { "我的音樂" }

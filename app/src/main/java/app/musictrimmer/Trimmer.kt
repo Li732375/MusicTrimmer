@@ -169,7 +169,7 @@ class Trimmer(private val app: Context) {
                 val target = File.createTempFile(TEMP_PREFIX, ".pcm", tempDir)
                 try {
                     AudioDecoder.decode(app, uri, target, job, progressReporter(job))
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     target.delete()
                     throw e
                 }
@@ -342,14 +342,14 @@ class Trimmer(private val app: Context) {
     }
 
     /** 在背景執行 [work]，結果回到主執行緒；取消後就不再回報任何結果。 */
-    private fun <T> run(work: (Job) -> T, done: (T) -> Unit, failed: (Exception) -> Unit): Job {
+    private fun <T> run(work: (Job) -> T, done: (T) -> Unit, failed: (Throwable) -> Unit): Job {
         val job = Job()
         Thread {
             try {
                 val result = work(job)
                 main.post { if (!job.cancelled) done(result) }
             } catch (_: CancellationException) {
-            } catch (e: Exception) {
+            } catch (e: Throwable) { // 包含記憶體不足：說明打不開，不要閃退
                 main.post { if (!job.cancelled) failed(e) }
             }
         }.start()

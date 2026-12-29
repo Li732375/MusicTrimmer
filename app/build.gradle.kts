@@ -11,8 +11,8 @@ android {
         applicationId = "app.musictrimmer"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {
@@ -20,8 +20,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            // 方便直接安裝。要上架 Google Play 時，請換成自己的簽章金鑰。
-            signingConfig = signingConfigs.getByName("debug")
+            // 不在這裡簽章：正式金鑰由作者保管，不放進專案。
             vcsInfo.include = false
         }
     }

@@ -7,7 +7,7 @@
 **下載安裝檔：** 到 [Releases](https://github.com/Li732375/MusicTrimmer/releases/latest) 下載最新的 `.apk`，安裝步驟請看同一頁的安裝引導 PDF。
 
 - 支援 Android 10（API 29）以上
-- App 本身不使用任何外部函式庫，APK 約 54 KB
+- App 本身不使用任何外部函式庫，APK 約 61 KB
 - 能打開手機支援解碼的格式（MP3、M4A、WAV、FLAC、OGG 等），存成 M4A（AAC，雙聲道約 192 kbps）
 - 歌曲清單只列出 `Trimmer.FORMATS` 裡的格式；清單是空的或缺少資訊時，會請系統重新掃描 Music 與 Download
 - 三種找歌方式：最近（加入或打開過的時間）、資料夾、歌名（可搜尋）；打開紀錄只存在手機裡
@@ -36,6 +36,7 @@
 
 - `RoundTripTest`：各種格式（MP3 CBR／VBR、WAV、M4A、FLAC、Opus、AMR）解碼、裁剪、存檔後重新打開比對
 - `StabilityTest`：反覆取消、連按、壞檔、快速播放停止
+- `SecurityTest`：假造或損壞的音樂檔、惡意檔名；加上 `-e rounds 100` 會測更多
 
 載入時會先解碼整首歌，所以很長的錄音需要等一下。VBR MP3 若沒有長度資訊，歌曲清單上的「約」長度可能不準，進入編輯後才是實際長度。
 
@@ -47,10 +48,22 @@
     gradle connectedDebugAndroidTest  # 需要接手機或模擬器
     gradle assembleRelease            # 產生 APK
 
-`release` 目前使用 debug 金鑰簽章，可直接安裝；上架 Google Play 前請在 `app/build.gradle.kts` 換成自己的金鑰。
+產生的 `release` APK 沒有簽章，請用自己的金鑰以 `apksigner` 簽章後再安裝。
+
+## 資安
+
+- 沒有網路權限，只要求讀取音樂；除了主畫面，沒有其他對外開放的元件
+- 不備份、不外傳任何資料；打開紀錄只存在手機裡
+- 把音樂檔的內容和檔名都當成不可信任的輸入處理
+- 從 1.4 起使用正式金鑰簽章（APK Signature Scheme v3），1.3 以前的版本可以直接更新
+
+用 `apksigner verify --print-certs` 可以確認安裝檔是不是正版，憑證 SHA-256 應該是：
+
+    e03bba1f0568aeedf733751addcba8c17fa2634f252be9ba994332832a214d71
 
 ## 版本
 
+- `v1.4`：改用正式金鑰簽章；加強對惡意檔案與檔名的防護
 - `v1.3`：打開歌曲和存檔更快
 - `v1.2`：可依最近、資料夾、歌名找歌；修正 Android 10 按選單鍵後按鍵沒反應
 - `v1.1`：選歌留在 App 裡，只列出可以剪的格式；加入長輩版使用說明
