@@ -46,6 +46,11 @@
 
 `release` 目前使用 debug 金鑰簽章，可直接安裝；上架 Google Play 前請在 `app/build.gradle.kts` 換成自己的金鑰。
 
+## 版本
+
+- `v1.1`：選歌留在 App 裡，只列出可以剪的格式；加入長輩版使用說明
+- `v1.0`：第一個版本
+
 ## 協作
 
 這個專案由 Eagle Li 與 Anthropic 的 AI 助理 Claude（透過 Claude Code）協作完成。
