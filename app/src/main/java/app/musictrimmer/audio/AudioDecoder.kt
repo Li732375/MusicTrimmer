@@ -54,58 +54,49 @@ object AudioDecoder {
 
             val decoder = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
             codec = decoder
-            decoder.configure(format, null, null, 0)
-            decoder.start()
-
             return target.outputStream().buffered(1 shl 16).use { out ->
                 var sink: PcmSink? = null
-                var outputFormat = decoder.outputFormat
                 var shorts = ShortArray(0)
-                val info = MediaCodec.BufferInfo()
-                var inputDone = false
-                var outputDone = false
+                decoder.runToEnd(format, 0, job, object : CodecWork {
+                    private lateinit var output: MediaFormat
 
-                while (!outputDone) {
-                    job.check()
-                    while (!inputDone) { // 一次餵滿，解碼器才不會空等
-                        val index = decoder.dequeueInputBuffer(0)
-                        if (index < 0) break
-                        val size = extractor.readSampleData(decoder.getInputBuffer(index)!!, 0)
+                    override fun onFormat(format: MediaFormat) {
+                        output = format
+                    }
+
+                    override fun onInput(codec: MediaCodec, index: Int): Boolean {
+                        val size = extractor.readSampleData(codec.getInputBuffer(index)!!, 0)
                         if (size < 0) {
-                            decoder.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            decoder.queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
-                            extractor.advance()
+                            codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            return true
+                        }
+                        codec.queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
+                        extractor.advance()
+                        return false
+                    }
+
+                    override fun onOutput(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
+                        if (info.size == 0) return
+                        if (!::output.isInitialized) output = codec.outputFormat
+                        val buffer = codec.getOutputBuffer(index)!!
+                        buffer.position(info.offset).limit(info.offset + info.size)
+                        val encoding =
+                            if (output.containsKey(MediaFormat.KEY_PCM_ENCODING))
+                                output.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                            else AudioFormat.ENCODING_PCM_16BIT
+                        if (shorts.size < info.size) shorts = ShortArray(info.size)
+                        val count = toShorts(buffer, encoding, shorts)
+                        val s = sink ?: PcmSink(
+                            out,
+                            output.getInteger(MediaFormat.KEY_SAMPLE_RATE),
+                            output.getInteger(MediaFormat.KEY_CHANNEL_COUNT),
+                        ).also { sink = it }
+                        s.write(shorts, count)
+                        if (durationUs > 0) {
+                            onProgress((info.presentationTimeUs.toFloat() / durationUs).coerceIn(0f, 1f))
                         }
                     }
-                    val index = decoder.dequeueOutputBuffer(info, TIMEOUT_US)
-                    if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        outputFormat = decoder.outputFormat
-                    } else if (index >= 0) {
-                        if (info.size > 0) {
-                            val buffer = decoder.getOutputBuffer(index)!!
-                            buffer.position(info.offset).limit(info.offset + info.size)
-                            val encoding =
-                                if (outputFormat.containsKey(MediaFormat.KEY_PCM_ENCODING))
-                                    outputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
-                                else AudioFormat.ENCODING_PCM_16BIT
-                            if (shorts.size < info.size) shorts = ShortArray(info.size)
-                            val count = toShorts(buffer, encoding, shorts)
-                            val s = sink ?: PcmSink(
-                                out,
-                                outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE),
-                                outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT),
-                            ).also { sink = it }
-                            s.write(shorts, count)
-                            if (durationUs > 0) {
-                                onProgress((info.presentationTimeUs.toFloat() / durationUs).coerceIn(0f, 1f))
-                            }
-                        }
-                        decoder.releaseOutputBuffer(index, false)
-                        outputDone = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                    }
-                }
+                })
 
                 val s = sink
                 if (s == null || s.frames * 1000 / s.sampleRate <= Selection.MIN_MS) {
@@ -150,6 +141,5 @@ object AudioDecoder {
     // AudioFormat.ENCODING_PCM_24BIT_PACKED / _32BIT，API 31 才有名稱
     private const val ENCODING_24BIT = 21
     private const val ENCODING_32BIT = 22
-    private const val TIMEOUT_US = 5_000L
     private const val SPARE_BYTES = 50L * 1024 * 1024
 }

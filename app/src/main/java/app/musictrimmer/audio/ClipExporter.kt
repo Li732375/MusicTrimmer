@@ -75,23 +75,21 @@ object ClipExporter {
         val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
         var muxer: MediaMuxer? = null
         try {
-            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            encoder.start()
             val mux = MediaMuxer(output, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).also { muxer = it }
             RandomAccessFile(audio.file, "r").use { file ->
                 file.seek(firstFrame * audio.frameBytes)
-                val info = MediaCodec.BufferInfo()
-                var chunk = ByteArray(0)
-                var framesRead = 0L
-                var track = -1
-                var inputDone = false
-                var outputDone = false
-                while (!outputDone) {
-                    job.check()
-                    while (!inputDone) { // 一次餵滿，編碼器才不會空等
-                        val index = encoder.dequeueInputBuffer(0)
-                        if (index < 0) break
-                        val buffer = encoder.getInputBuffer(index)!!
+                encoder.runToEnd(format, MediaCodec.CONFIGURE_FLAG_ENCODE, job, object : CodecWork {
+                    private var chunk = ByteArray(0)
+                    private var framesRead = 0L
+                    private var track = -1
+
+                    override fun onFormat(format: MediaFormat) {
+                        track = mux.addTrack(format)
+                        mux.start()
+                    }
+
+                    override fun onInput(codec: MediaCodec, index: Int): Boolean {
+                        val buffer = codec.getInputBuffer(index)!!
                         val frames =
                             minOf((buffer.remaining() / audio.frameBytes).toLong(), totalFrames - framesRead).toInt()
                         val bytes = frames * audio.frameBytes
@@ -100,24 +98,21 @@ object ClipExporter {
                         buffer.put(chunk, 0, bytes)
                         val timeUs = framesRead * 1_000_000 / audio.sampleRate
                         framesRead += frames
-                        inputDone = framesRead == totalFrames
-                        val flags = if (inputDone) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0
-                        encoder.queueInputBuffer(index, 0, bytes, timeUs, flags)
+                        val last = framesRead == totalFrames
+                        codec.queueInputBuffer(
+                            index, 0, bytes, timeUs, if (last) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0,
+                        )
                         onProgress(framesRead.toFloat() / totalFrames)
+                        return last
                     }
-                    val index = encoder.dequeueOutputBuffer(info, TIMEOUT_US)
-                    if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        track = mux.addTrack(encoder.outputFormat)
-                        mux.start()
-                    } else if (index >= 0) {
+
+                    override fun onOutput(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
                         val isConfig = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
                         if (info.size > 0 && !isConfig) {
-                            mux.writeSampleData(track, encoder.getOutputBuffer(index)!!, info)
+                            mux.writeSampleData(track, codec.getOutputBuffer(index)!!, info)
                         }
-                        encoder.releaseOutputBuffer(index, false)
-                        outputDone = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                     }
-                }
+                })
             }
             mux.stop()
         } finally {
@@ -125,6 +120,4 @@ object ClipExporter {
             encoder.release()
         }
     }
-
-    private const val TIMEOUT_US = 5_000L
 }
