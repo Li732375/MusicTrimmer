@@ -45,3 +45,10 @@
     gradle assembleRelease            # 產生 APK
 
 `release` 目前使用 debug 金鑰簽章，可直接安裝；上架 Google Play 前請在 `app/build.gradle.kts` 換成自己的金鑰。
+
+## 協作
+
+這個專案由 Eagle Li 與 Anthropic 的 AI 助理 Claude（透過 Claude Code）協作完成。
+
+- Eagle Li：提出需求、決定方向、在實體手機上試用並回報問題
+- Claude：撰寫程式、介面設計、測試與說明文件
