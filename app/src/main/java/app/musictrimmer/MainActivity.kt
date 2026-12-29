@@ -12,14 +12,19 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
+import android.view.Menu
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -79,11 +84,15 @@ class MainActivity : Activity() {
         when (trimmer.state.screen) {
             @Suppress("DEPRECATION")
             Screen.HOME -> super.onBackPressed()
-            Screen.CHOOSE, Screen.LOADING -> trimmer.goHome()
+            Screen.CHOOSE -> leaveChoose()
+            Screen.LOADING -> trimmer.goHome()
             Screen.EDIT -> leaveEdit(trimmer::goHome)
             Screen.SAVING, Screen.DONE -> trimmer.backToEdit()
         }
     }
+
+    /** 沒有選單。不說的話，Android 10 按選單鍵會打開一個看不見的空選單，之後按鍵都沒反應。 */
+    override fun onCreateOptionsMenu(menu: Menu) = false
 
     /** 換頁時才重建畫面，其餘只更新內容。 */
     private fun render() {
@@ -195,42 +204,99 @@ class MainActivity : Activity() {
 
     private fun choose(): View {
         val message = ui.label("")
+        val search = EditText(this).apply {
+            hint = "輸入歌名裡的字"
+            textSize = 22f
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_DONE // 按下去會收起鍵盤
+        }
+        val title = ui.label("選一首音樂", 26f, true)
+        val back = ui.button("") { leaveChoose() }
+        val tabs = SongView.values().map { view -> view to ui.button("") { trimmer.showSongs(view) } }
         val area = FrameLayout(this)
-        var listed: List<Song>? = null
+        var listed: List<Any?>? = null
         refresh = {
             val songs = trimmer.state.songs
-            message.text = when {
-                songs == null -> "正在找手機裡的音樂…"
-                songs.isEmpty() -> "沒有找到可以剪的音樂。"
-                else -> "找到 ${songs.size} 首。點一下要剪的歌。"
+            val view = trimmer.songView
+            val folder = songs?.folders()?.find { it.key == trimmer.folder }
+            val words = if (view == SongView.TITLE) search.text.toString() else ""
+            val found = !songs.isNullOrEmpty()
+            ui.caption(back, if (folder == null) "回首頁" else "看其他資料夾", "←")
+            for ((v, button) in tabs) {
+                button.visibility = if (found) View.VISIBLE else View.GONE
+                button.isSelected = v == view
+                ui.caption(button, v.label, if (v == view) "✓" else "")
+                ui.paint(button, v == view)
             }
-            if (songs !== listed) { // 「再找一次」會換成新的清單
-                listed = songs
+            if (view != SongView.TITLE) hideKeyboard(search)
+            title.visibility = if (words.isEmpty()) View.VISIBLE else View.GONE // 打字時把位置讓給清單
+            search.visibility = if (found && view == SongView.TITLE) View.VISIBLE else View.GONE
+
+            val now = listOf(songs, view, folder?.key, words)
+            if (now != listed) {
+                listed = now
                 area.removeAllViews()
-                if (songs != null) area.addView(songList(songs))
+                val rows = when {
+                    songs == null -> null
+                    folder != null -> folder.songs.map { songRow(it, it.detail) }
+                    view == SongView.FOLDER ->
+                        songs.folders().map { Row(it.name, it.detail) { trimmer.showSongs(view, it.key) } }
+                    view == SongView.TITLE -> songs.matching(words).map { songRow(it, it.detail) }
+                    else -> System.currentTimeMillis().let { t -> songs.byRecent().map { songRow(it, it.recentDetail(t)) } }
+                }
+                message.text = when {
+                    rows == null -> "正在找手機裡的音樂…"
+                    !found -> "沒有找到可以剪的音樂。"
+                    folder != null -> "「${folder.name}」裡的歌，點一下要剪的。"
+                    view == SongView.FOLDER -> "歌放在哪個資料夾？點一下打開。"
+                    rows.isEmpty() -> "沒有找到。換別的字試試，一兩個字就好。"
+                    view == SongView.TITLE -> "共 ${rows.size} 首，依歌名排列。"
+                    else -> "最近加入或打開過的，排在最前面。"
+                }
+                message.visibility = if (words.isEmpty() || rows.isNullOrEmpty()) View.VISIBLE else View.GONE
+                if (rows != null) area.addView(rowList(rows, !found))
             }
         }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(text: Editable) = refresh()
+            override fun beforeTextChanged(text: CharSequence, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(text: CharSequence, start: Int, before: Int, count: Int) {}
+        })
         val top = ui.column(
-            10, ui.button("回首頁", "←", onClick = trimmer::goHome),
-            ui.label("選一首音樂", 26f, true), message,
+            10, back, title, ui.row(*tabs.map { it.second }.toTypedArray()), search, message,
         )
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            isFocusableInTouchMode = true // 不要一進來就跳出鍵盤
             addView(ui.pad(top, 20, 8), MATCH_PARENT, WRAP_CONTENT)
             addView(area, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         }
     }
 
-    private fun songList(songs: List<Song>) = ListView(this).apply {
-        addFooterView(ui.pad(notFound(songs.isEmpty()), 20, 20), null, false)
-        adapter = SongAdapter(songs)
-        isFastScrollEnabled = songs.size > 30
-        setOnItemClickListener { _, _, position, _ -> songs[position].let { trimmer.open(it.uri, it.title) } }
+    private fun hideKeyboard(field: View) {
+        if (field.hasFocus()) getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(field.windowToken, 0)
+    }
+
+    /** 在資料夾裡先退回資料夾清單，否則回首頁。 */
+    private fun leaveChoose() {
+        if (trimmer.folder != null) trimmer.showSongs(SongView.FOLDER) else trimmer.goHome()
+    }
+
+    private class Row(val title: String, val detail: String, val open: () -> Unit)
+
+    private fun songRow(song: Song, detail: String) =
+        Row(song.title, detail) { trimmer.open(Uri.parse(song.uri), song.title) }
+
+    private fun rowList(rows: List<Row>, noSongs: Boolean) = ListView(this).apply {
+        addFooterView(ui.pad(notFound(noSongs), 20, 20), null, false)
+        adapter = RowAdapter(rows)
+        isFastScrollEnabled = rows.size > 30
+        setOnItemClickListener { _, _, position, _ -> rows[position].open() }
     }
 
     /** 清單最下面：找不到歌時怎麼辦。 */
     private fun notFound(empty: Boolean): View {
-        val folder = ui.button("從資料夾找", onClick = ::pickFile)
+        val folder = ui.button("打開手機的檔案畫面", onClick = ::pickFile)
         if (!empty) return ui.column(10, ui.label("沒看到您要的歌？"), folder)
         return ui.column(
             16,
@@ -240,15 +306,15 @@ class MainActivity : Activity() {
         )
     }
 
-    private inner class SongAdapter(private val songs: List<Song>) : BaseAdapter() {
-        override fun getCount() = songs.size
-        override fun getItem(position: Int) = songs[position]
+    private inner class RowAdapter(private val rows: List<Row>) : BaseAdapter() {
+        override fun getCount() = rows.size
+        override fun getItem(position: Int) = rows[position]
         override fun getItemId(position: Int) = position.toLong()
         override fun getView(position: Int, recycled: View?, parent: ViewGroup): View {
             val row = recycled as LinearLayout?
                 ?: ui.pad(ui.column(2, ui.label("", 22f, true), ui.label("")), 24, 14) as LinearLayout
-            (row.getChildAt(0) as TextView).text = songs[position].title
-            (row.getChildAt(1) as TextView).text = songs[position].detail
+            (row.getChildAt(0) as TextView).text = rows[position].title
+            (row.getChildAt(1) as TextView).text = rows[position].detail
             return row
         }
     }
@@ -436,6 +502,7 @@ class MainActivity : Activity() {
             "怎麼用",
             ui.column(
                 16,
+                item("找不到歌", "按「資料夾」看歌放在哪裡，或按「歌名」輸入一兩個字。"),
                 item("最簡單的方法", "按「從頭聽整首歌」。聽到想要的開頭，按「從現在聽到的地方開始」；聽到想要的結尾，按「到現在聽到的地方結束」。"),
                 item("想跳到後面聽", "點一下波形，就從那裡播放。"),
                 item("用拖的", "用手指左右拖「開始」或「結束」，放開就會播給您聽。"),

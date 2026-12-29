@@ -26,8 +26,6 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-class Song(val uri: Uri, val title: String, val detail: String)
-
 enum class Screen { HOME, CHOOSE, LOADING, EDIT, SAVING, DONE }
 
 data class UiState(
@@ -68,6 +66,7 @@ class Trimmer(private val app: Context) {
         }
         .build()
 
+    private val opened = app.getSharedPreferences("opened", Context.MODE_PRIVATE)
     private var audio: DecodedAudio? = null
     private var workJob: Job? = null
     private var playJob: Job? = null
@@ -80,6 +79,19 @@ class Trimmer(private val app: Context) {
     }
 
     // ---- 選音樂 ----
+
+    /** 目前用哪種方式找歌；換一首時會停在原本的地方。 */
+    var songView = SongView.RECENT
+        private set
+    /** 正在看的資料夾，null 表示正在選資料夾。 */
+    var folder: String? = null
+        private set
+
+    fun showSongs(view: SongView, inFolder: String? = null) {
+        songView = view
+        folder = inFolder
+        onChange?.invoke()
+    }
 
     /** 列出手機裡的歌；需要先取得讀取音樂的權限。 */
     fun choose() {
@@ -117,7 +129,8 @@ class Trimmer(private val app: Context) {
     /** 只列出 [FORMATS] 裡的格式，鈴聲、通知音和太短的聲音不列。 */
     private fun findSongs(): List<Song> {
         val base = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        val columns = arrayOf("_id", "title", "artist", "duration", "_display_name")
+        val columns =
+            arrayOf("_id", "title", "artist", "duration", "_display_name", "date_added", "relative_path", "volume_name")
         val songs = ArrayList<Song>()
         app.contentResolver.query(
             base, columns,
@@ -130,10 +143,17 @@ class Trimmer(private val app: Context) {
                 val artist = it.getString(2)?.takeIf { a -> a != MediaStore.UNKNOWN_STRING }
                 // 系統對 VBR MP3 只是估計，有些檔案則完全不知道
                 val length = if (it.isNull(3)) UNKNOWN_LENGTH else "約 " + spokenLength(it.getLong(3))
+                val uri = ContentUris.withAppendedId(base, it.getLong(0)).toString()
+                val path = it.getString(6) ?: ""
+                val volume = it.getString(7)
                 songs += Song(
-                    ContentUris.withAppendedId(base, it.getLong(0)),
+                    uri,
                     it.getString(1) ?: it.getString(4)?.substringBeforeLast('.') ?: "沒有名字的音樂",
                     if (artist == null) length else "$artist，$length",
+                    "$volume/$path",
+                    folderName(path, onCard = volume != MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                    addedAt = it.getLong(5) * 1000,
+                    openedAt = opened.getLong(uri, 0),
                 )
             }
         }
@@ -156,6 +176,7 @@ class Trimmer(private val app: Context) {
             },
             done = { decoded ->
                 audio = decoded
+                if (title != null) rememberOpened(uri)
                 set(state.copy(
                     screen = Screen.EDIT, peaks = decoded.peaks, selection = Selection.whole(decoded.durationMs),
                 ))
@@ -171,6 +192,13 @@ class Trimmer(private val app: Context) {
                 set(state.copy(error = message))
             },
         )
+    }
+
+    /** 記住從清單打開過的歌，之後排在「最近」前面。 */
+    private fun rememberOpened(uri: Uri) {
+        val edit = opened.edit().putLong(uri.toString(), System.currentTimeMillis())
+        if (opened.all.size >= MAX_OPENED) opened.all.minByOrNull { it.value as Long }?.let { edit.remove(it.key) }
+        edit.apply()
     }
 
     fun goHome() {
@@ -369,6 +397,7 @@ class Trimmer(private val app: Context) {
             "audio/ogg", "application/ogg", "audio/x-ogg", "audio/vorbis", "audio/opus", // OGG、Opus
             "audio/amr", "audio/amr-wb", "audio/3gpp", // 錄音
         )
+        private const val MAX_OPENED = 200
         private const val TEMP_PREFIX = "decoded"
         private const val END_PREVIEW_MS = 3_000L
         private const val UNKNOWN_LENGTH = "長度不明"
