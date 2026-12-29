@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 只用來列出手機裡的歌。不允許也能用，會改開系統的檔案挑選器。 -->
+    <!-- 只用來列出手機裡的歌。不允許時會說明原因，並帶去允許。 -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"

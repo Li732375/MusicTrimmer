@@ -7,9 +7,11 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
+import android.provider.Settings
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
@@ -122,14 +124,35 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, results: IntArray) {
         if (results.isEmpty()) return // 使用者還沒回答就被打斷
-        if (results[0] == PackageManager.PERMISSION_GRANTED) trimmer.choose() else pickFile()
+        if (results[0] == PackageManager.PERMISSION_GRANTED) trimmer.choose() else explainPermission()
     }
 
-    /** 備用方式：不允許讀取音樂，或清單裡找不到時，用系統的檔案挑選器。 */
-    private fun pickFile() {        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+    /** 沒有權限就列不出歌。說明原因並帶去允許，不直接丟到系統的檔案畫面。 */
+    private fun explainPermission() {
+        val canAskAgain = shouldShowRequestPermissionRationale(musicPermission)
+        val how =
+            if (canAskAgain) "請按「再問一次」，然後按「允許」。"
+            else "請按「打開設定」，點「權限」，把「${if (Build.VERSION.SDK_INT >= 33) "音樂和音訊" else "儲存空間」或「檔案和媒體"}」改成允許，再回到這裡。"
+        showDialog(
+            "需要您的允許", ui.label("要您允許，才能列出手機裡的歌。只會讀取音樂，不會傳出去。\n\n$how"),
+            ui.button(if (canAskAgain) "再問一次" else "打開設定", primary = true) {
+                dialog?.dismiss()
+                if (canAskAgain) pick()
+                else startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) // 否則再點 App 圖示會停在設定頁
+                )
+            },
+            ui.button("先不要") { dialog?.dismiss() },
+        )
+    }
+
+    /** 備用方式：清單裡找不到時，用系統的檔案挑選器，一樣只能選可以剪的格式。 */
+    private fun pickFile() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType("*/*")
-            .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/*", "application/ogg"))
+            .putExtra(Intent.EXTRA_MIME_TYPES, Trimmer.FORMATS)
             // 直接開在「下載」，否則會先看到常常是空的「最近」
             .putExtra(
                 DocumentsContract.EXTRA_INITIAL_URI,
@@ -172,29 +195,49 @@ class MainActivity : Activity() {
 
     private fun choose(): View {
         val message = ui.label("")
-        val list = ListView(this)
+        val area = FrameLayout(this)
+        var listed: List<Song>? = null
         refresh = {
             val songs = trimmer.state.songs
             message.text = when {
                 songs == null -> "正在找手機裡的音樂…"
-                songs.isEmpty() -> "清單裡沒有音樂。請按「從資料夾找」。"
+                songs.isEmpty() -> "沒有找到可以剪的音樂。"
                 else -> "找到 ${songs.size} 首。點一下要剪的歌。"
             }
-            if (songs != null && list.adapter == null) {
-                list.adapter = SongAdapter(songs)
-                list.isFastScrollEnabled = songs.size > 30
-                list.setOnItemClickListener { _, _, position, _ -> songs[position].let { trimmer.open(it.uri, it.title) } }
+            if (songs !== listed) { // 「再找一次」會換成新的清單
+                listed = songs
+                area.removeAllViews()
+                if (songs != null) area.addView(songList(songs))
             }
         }
         val top = ui.column(
-            10, ui.row(ui.button("回首頁", "←", onClick = trimmer::goHome), ui.button("從資料夾找", onClick = ::pickFile)),
+            10, ui.button("回首頁", "←", onClick = trimmer::goHome),
             ui.label("選一首音樂", 26f, true), message,
         )
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(ui.pad(top, 20, 8), MATCH_PARENT, WRAP_CONTENT)
-            addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(area, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         }
+    }
+
+    private fun songList(songs: List<Song>) = ListView(this).apply {
+        addFooterView(ui.pad(notFound(songs.isEmpty()), 20, 20), null, false)
+        adapter = SongAdapter(songs)
+        isFastScrollEnabled = songs.size > 30
+        setOnItemClickListener { _, _, position, _ -> songs[position].let { trimmer.open(it.uri, it.title) } }
+    }
+
+    /** 清單最下面：找不到歌時怎麼辦。 */
+    private fun notFound(empty: Boolean): View {
+        val folder = ui.button("從資料夾找", onClick = ::pickFile)
+        if (!empty) return ui.column(10, ui.label("沒看到您要的歌？"), folder)
+        return ui.column(
+            16,
+            ui.label("要先把歌存在手機裡才能剪，例如從電腦傳過來，或下載 MP3 檔。"),
+            ui.label("在 YouTube、Spotify 等 App 裡聽的歌不是檔案，所以不會出現在這裡。"),
+            ui.button("再找一次", primary = true, onClick = trimmer::choose), folder,
+        )
     }
 
     private inner class SongAdapter(private val songs: List<Song>) : BaseAdapter() {

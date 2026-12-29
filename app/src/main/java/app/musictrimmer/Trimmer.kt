@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -22,6 +23,8 @@ import app.musictrimmer.audio.spokenLength
 import java.io.File
 import java.text.Collator
 import java.util.concurrent.CancellationException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class Song(val uri: Uri, val title: String, val detail: String)
 
@@ -69,6 +72,7 @@ class Trimmer(private val app: Context) {
     private var workJob: Job? = null
     private var playJob: Job? = null
     private var dragOrigin: Selection? = null
+    @Volatile private var rescanned = false
     private val history = ArrayList<Selection>()
 
     init {
@@ -82,7 +86,15 @@ class Trimmer(private val app: Context) {
         reset()
         set(UiState(screen = Screen.CHOOSE))
         workJob = run(
-            work = { findSongs() },
+            work = {
+                // 剛傳進手機的歌，系統可能還沒登記，或還沒讀出歌名和長度
+                val songs = findSongs()
+                if (songs.isEmpty() || !rescanned && songs.any { it.detail.endsWith(UNKNOWN_LENGTH) }) {
+                    rescanned = true
+                    rescan()
+                    findSongs()
+                } else songs
+            },
             done = { set(state.copy(songs = it)) },
             failed = { e ->
                 Log.w("MusicTrimmer", "Cannot list songs", e)
@@ -91,20 +103,36 @@ class Trimmer(private val app: Context) {
         )
     }
 
+    /** 請系統重新登記音樂常放的資料夾，最多等 [SCAN_SECONDS] 秒。 */
+    private fun rescan() {
+        val folders = app.getExternalFilesDirs(null).filterNotNull() // 內部空間和記憶卡
+            .map { it.path.substringBefore("/Android/") }
+            .flatMap { card -> listOf("Music", "Download").map { File(card, it) } }
+            .filter { it.isDirectory }.map { it.path }
+        val waiting = CountDownLatch(folders.size)
+        MediaScannerConnection.scanFile(app, folders.toTypedArray(), null) { _, _ -> waiting.countDown() }
+        waiting.await(SCAN_SECONDS, TimeUnit.SECONDS)
+    }
+
+    /** 只列出 [FORMATS] 裡的格式，鈴聲、通知音和太短的聲音不列。 */
     private fun findSongs(): List<Song> {
         val base = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        val columns = arrayOf("_id", "title", "artist", "duration")
+        val columns = arrayOf("_id", "title", "artist", "duration", "_display_name")
         val songs = ArrayList<Song>()
         app.contentResolver.query(
-            base, columns, "is_ringtone=0 AND is_notification=0 AND is_alarm=0 AND duration>${Selection.MIN_MS}",
+            base, columns,
+            "mime_type IN (${FORMATS.joinToString { "'$it'" }}) AND _size>0" +
+                " AND is_ringtone IS NOT 1 AND is_notification IS NOT 1 AND is_alarm IS NOT 1" +
+                " AND (duration IS NULL OR duration>${Selection.MIN_MS})",
             null, null,
         )?.use {
             while (it.moveToNext()) {
                 val artist = it.getString(2)?.takeIf { a -> a != MediaStore.UNKNOWN_STRING }
-                val length = "約 " + spokenLength(it.getLong(3)) // 系統對 VBR MP3 只是估計
+                // 系統對 VBR MP3 只是估計，有些檔案則完全不知道
+                val length = if (it.isNull(3)) UNKNOWN_LENGTH else "約 " + spokenLength(it.getLong(3))
                 songs += Song(
                     ContentUris.withAppendedId(base, it.getLong(0)),
-                    it.getString(1) ?: "沒有名字的音樂",
+                    it.getString(1) ?: it.getString(4)?.substringBeforeLast('.') ?: "沒有名字的音樂",
                     if (artist == null) length else "$artist，$length",
                 )
             }
@@ -330,8 +358,20 @@ class Trimmer(private val app: Context) {
         tempDir.listFiles()?.forEach { if (it.name.startsWith(TEMP_PREFIX)) it.delete() }
     }
 
-    private companion object {
-        const val TEMP_PREFIX = "decoded"
-        const val END_PREVIEW_MS = 3_000L
+    companion object {
+        /** 能剪的格式：Android 內建就能解碼的。同一種格式，不同手機登記的名稱不一樣。 */
+        val FORMATS = arrayOf(
+            "audio/mpeg", "audio/mp3", // MP3
+            "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/mp4a-latm", // M4A
+            "audio/aac", "audio/x-aac", "audio/aac-adts", // AAC
+            "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave", // WAV
+            "audio/flac", "audio/x-flac", // FLAC
+            "audio/ogg", "application/ogg", "audio/x-ogg", "audio/vorbis", "audio/opus", // OGG、Opus
+            "audio/amr", "audio/amr-wb", "audio/3gpp", // 錄音
+        )
+        private const val TEMP_PREFIX = "decoded"
+        private const val END_PREVIEW_MS = 3_000L
+        private const val UNKNOWN_LENGTH = "長度不明"
+        private const val SCAN_SECONDS = 15L
     }
 }
