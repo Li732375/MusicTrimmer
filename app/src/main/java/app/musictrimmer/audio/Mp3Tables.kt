@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.0-or-later
-// 這個檔案的數值取自 Shine 4.0.1（https://github.com/toots/shine），授權全文見 LICENSES/LGPL-2.0.txt。
+// 這個檔案的數值取自 Shine 4.0.1，授權全文見 LICENSES/LGPL-2.0.txt。
+// 來源：https://github.com/toots/shine 。原作者 Gabriel Bouvigne、Pete Everett、Patrick Roberts 等人。
+// 2026-12-30 由 Eagle Li 與 Claude 轉成 Kotlin，數值不變，只改變寫法。
 package app.musictrimmer.audio
 
 /** MP3 標準（ISO 11172-3、13818-3）規定的固定表格。寫成文字，安裝檔比較小。 */

@@ -595,7 +595,32 @@ class MainActivity : Activity() {
                 item("換格式或做鈴聲", "按「存起來」，再按「格式」，就可以選 MP3、鈴聲等等。"),
                 item("會不會弄壞原本的歌？", "不會。剪好的音樂會另外存成新檔案。"),
             ),
-            okButton(),
+            okButton(), ui.button("授權說明", onClick = ::license),
         )
+    }
+
+    /** MP3 編碼器用了 Shine，它的授權要求每一份 App 都附上說明和全文。 */
+    private fun license() = showDialog(
+        "授權說明",
+        ui.column(
+            16,
+            ui.label("做 MP3 檔的功能改寫自 Shine 4.0.1，作者是 Gabriel Bouvigne、Pete Everett、Patrick Roberts 等人。"),
+            ui.label("這個部分依 GNU LGPL 2.0 或更新版本授權，可以自由使用、修改和分享，不提供任何保證。其他部分是 MIT 授權。"),
+            ui.label("完整的原始碼：\ngithub.com/Li732375/MusicTrimmer\n\nShine：\ngithub.com/toots/shine"),
+        ),
+        ui.button("看授權全文（英文）", onClick = ::licenseText),
+        ui.button("回上一頁", onClick = ::help),
+    )
+
+    private fun licenseText() {
+        val text = assets.open(LICENSE_FILE).bufferedReader().use { it.readText() }
+        // 原文每行固定寬度，在手機上會斷得很碎，所以把同一段接起來
+        val paragraphs = text.replace("\r", "").split(Regex("\n\\s*\n")).joinToString("\n\n") { it.trim().replace(Regex("\\s+"), " ") }
+        // 全文很長，返回按鈕放在最上面
+        showDialog("授權全文", ui.column(16, ui.button("回上一頁", onClick = ::license), ui.label(paragraphs)))
+    }
+
+    companion object {
+        const val LICENSE_FILE = "LGPL-2.0.txt"
     }
 }

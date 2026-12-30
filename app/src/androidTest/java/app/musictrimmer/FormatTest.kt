@@ -114,6 +114,13 @@ class FormatTest {
         }
     }
 
+    /** 轉傳安裝檔時，授權全文也要跟著走。 */
+    @Test fun licenseIsInsideTheApp() {
+        val text = context.assets.open(MainActivity.LICENSE_FILE).bufferedReader().use { it.readText() }
+        assertTrue(text.contains("GNU LIBRARY GENERAL PUBLIC LICENSE"))
+        assertTrue(text.contains("END OF TERMS AND CONDITIONS"))
+    }
+
     // ---- 工具 ----
 
     /** 高低音都有、左右不同的聲音，共 10 秒。 */

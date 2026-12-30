@@ -7,7 +7,7 @@
 **下載安裝檔：** 到 [Releases](https://github.com/Li732375/MusicTrimmer/releases/latest) 下載最新的 `.apk`，安裝步驟請看同一頁的安裝引導 PDF。
 
 - 支援 Android 10（API 29）以上
-- App 本身不使用任何外部函式庫，APK 約 77 KB；MP3 編碼器改寫自 [Shine](https://github.com/toots/shine)，原始碼直接放在專案裡
+- App 本身不使用任何外部函式庫，APK 約 85 KB；MP3 編碼器改寫自 [Shine](https://github.com/toots/shine)，原始碼直接放在專案裡
 - 能打開手機支援解碼的格式（MP3、M4A、WAV、FLAC、OGG 等）
 - 可以存成五種：M4A（預設，AAC 雙聲道約 192 kbps）、MP3（雙聲道 256 kbps）、WAV、手機鈴聲（MP3）、iPhone 鈴聲（M4R）
 - 淡入、淡出可以分開選，秒數共用：2、3（預設）、5 秒，或自己選 1 到 20 秒；最長不超過段落的一半。試聽和存檔用同一段程式（`ClipReader`），聽到的就是存下來的
@@ -49,6 +49,7 @@
 
 ## 版本
 
+- `v1.6`：「怎麼用？」裡加上 Shine 的來源與授權說明，安裝檔附上 LGPL 全文
 - `v1.5`：可以加淡入、淡出，秒數可選；存檔時可選 M4A、MP3、WAV、手機鈴聲、iPhone 鈴聲；修正快存好時才取消會留下檔案
 - `v1.4`：改用正式金鑰簽章；加強對惡意檔案與檔名的防護
 - `v1.3`：打開歌曲和存檔更快
@@ -67,4 +68,4 @@
 
 [MIT License](LICENSE)，但以下兩個檔案例外：
 
-- `audio/Mp3Encoder.kt` 和 `audio/Mp3Tables.kt` 改寫自 Shine 4.0.1，依 [LGPL 2.0 或更新版本](LICENSES/LGPL-2.0.txt) 授權。
+- `audio/Mp3Encoder.kt` 和 `audio/Mp3Tables.kt` 改寫自 Shine 4.0.1，依 [LGPL 2.0 或更新版本](LICENSES/LGPL-2.0.txt) 授權。`LICENSES` 裡的檔案會一起包進安裝檔，在「怎麼用？」的「授權說明」可以看到。

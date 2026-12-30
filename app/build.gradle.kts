@@ -11,10 +11,12 @@ android {
         applicationId = "app.musictrimmer"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.5"
+        versionCode = 7
+        versionName = "1.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+    // 授權全文跟著安裝檔走，轉傳出去也看得到
+    sourceSets["main"].assets.srcDir("../LICENSES")
     buildTypes {
         release {
             isMinifyEnabled = true

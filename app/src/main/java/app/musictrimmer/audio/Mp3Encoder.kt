@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.0-or-later
-// 改寫自 Shine 4.0.1 品質等級 0 的做法（https://github.com/toots/shine），授權全文見 LICENSES/LGPL-2.0.txt。
+// 改寫自 Shine 4.0.1 品質等級 0 的做法，授權全文見 LICENSES/LGPL-2.0.txt。
+// 來源：https://github.com/toots/shine 。原作者 Gabriel Bouvigne、Pete Everett、Patrick Roberts 等人。
+// 2026-12-30 由 Eagle Li 與 Claude 改寫成 Kotlin，改用浮點數計算，只留下 App 需要的部分。
 package app.musictrimmer.audio
 
 import java.io.OutputStream
