@@ -6,6 +6,7 @@ import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -34,6 +35,8 @@ import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
 import app.musictrimmer.audio.ClipExporter
+import app.musictrimmer.audio.Fade
+import app.musictrimmer.audio.SaveFormat
 import app.musictrimmer.audio.Selection
 import app.musictrimmer.audio.formatTime
 import app.musictrimmer.audio.spokenLength
@@ -346,6 +349,14 @@ class MainActivity : Activity() {
         val start = TimeCard("開始", ui.start, "從現在聽到的地方開始", trimmer::nudgeStart, trimmer::startHere)
         val end = TimeCard("結束", ui.end, "到現在聽到的地方結束", trimmer::nudgeEnd, trimmer::endHere)
         val steps = longArrayOf(10_000, 1_000, 100).map { ms -> ms to ui.button("") { trimmer.setStep(ms) } }
+        val fadeIn = ui.button("", onClick = trimmer::toggleFadeIn)
+        val fadeOut = ui.button("", onClick = trimmer::toggleFadeOut)
+        val fadeLengths = longArrayOf(2_000, 3_000, 5_000).map { ms -> ms to ui.button("") { trimmer.setFadeLength(ms) } }
+        val otherLength = ui.button("", onClick = ::askFadeLength)
+        val fadeQuestion = ui.label("")
+        val fadeOptions = ui.column(
+            14, fadeQuestion, ui.row(*fadeLengths.map { it.second }.toTypedArray()), otherLength,
+        ).apply { visibility = View.GONE }
         val whole = ui.button("從頭聽整首歌", "▶") { trimmer.playSongFrom(0) }
         val undo = ui.button("回到上一步", "↶", onClick = trimmer::undo)
         val length = ui.label("", 22f, true)
@@ -364,14 +375,21 @@ class MainActivity : Activity() {
             val canShorten = s.lengthMs > Selection.MIN_MS
             start.update(s.startMs, state.stepMs, s.startMs > 0, canShorten, state.playing)
             end.update(s.endMs, state.stepMs, canShorten, s.endMs < s.totalMs, state.playing)
-            for ((ms, button) in steps) {
-                val selected = ms == state.stepMs
-                if (button.isSelected != selected || button.text.isEmpty()) {
-                    button.isSelected = selected
-                    ui.caption(button, stepName(ms), if (selected) "✓" else "")
-                    ui.paint(button, selected)
-                }
+            for ((ms, button) in steps) choice(button, stepName(ms), ms == state.stepMs)
+            choice(fadeIn, "開頭漸漸大聲", state.fade.atStart)
+            choice(fadeOut, "結尾漸漸小聲", state.fade.atEnd)
+            val appears = state.fade.isOn && fadeOptions.visibility == View.GONE
+            fadeOptions.visibility = if (state.fade.isOn) View.VISIBLE else View.GONE
+            // 選項在最下面，剛出現時要捲到看得見；旋轉螢幕重建畫面時不捲
+            if (appears && wave.isLaidOut) fadeOptions.post {
+                fadeOptions.requestRectangleOnScreen(Rect(0, 0, fadeOptions.width, fadeOptions.height))
             }
+            for ((ms, button) in fadeLengths) choice(button, stepName(ms), ms == state.fade.ms)
+            val other = fadeLengths.none { it.first == state.fade.ms }
+            choice(otherLength, if (other) "自己選：${stepName(state.fade.ms)}" else "自己選秒數", other)
+            fadeQuestion.text =
+                if (Fade.lengthFor(s.lengthMs, state.fade.ms) == state.fade.ms) "變化多久？"
+                else "變化多久？這段比較短，會不到 ${stepName(state.fade.ms)}。"
             ui.enable(undo, trimmer.canUndo)
             length.text = "會留下 ${spokenLength(s.lengthMs)}"
             ui.caption(listen, if (state.playing) "停止" else "試聽", if (state.playing) "■" else "▶")
@@ -384,6 +402,7 @@ class MainActivity : Activity() {
             start.view, end.view,
             ui.label("每按一次移動多少？"), ui.row(*steps.map { it.second }.toTypedArray()),
             undo,
+            ui.label("要讓聲音慢慢變化嗎？"), ui.row(fadeIn, fadeOut), fadeOptions,
         )
         val bottom = ui.column(8, length, ui.row(listen, save)).apply { setBackgroundColor(ui.panel) }
 
@@ -397,6 +416,40 @@ class MainActivity : Activity() {
             )
             addView(ui.pad(bottom, 20, 12), MATCH_PARENT, WRAP_CONTENT)
         }
+    }
+
+    /** 可以選起來的按鈕；沒有改變時不重畫。 */
+    private fun choice(button: Button, name: String, selected: Boolean) {
+        ui.caption(button, name, if (selected) "✓" else "")
+        if (button.isSelected == selected) return
+        button.isSelected = selected
+        ui.paint(button, selected)
+    }
+
+    /** 用按的調秒數，不必打字。 */
+    private fun askFadeLength() {
+        trimmer.stop()
+        var ms = trimmer.state.fade.ms
+        val value = ui.label("", 34f, true).apply {
+            gravity = Gravity.CENTER
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        lateinit var less: Button
+        lateinit var more: Button
+        fun change(by: Long) {
+            ms += by
+            value.text = stepName(ms)
+            ui.enable(less, ms > Fade.MIN_MS)
+            ui.enable(more, ms < Fade.MAX_MS)
+        }
+        less = ui.button("少 1 秒") { change(-1_000) }
+        more = ui.button("多 1 秒") { change(1_000) }
+        change(0)
+        showDialog(
+            "要變化幾秒？", ui.column(16, value, ui.row(less, more)),
+            ui.button("就用這個", "✓", primary = true) { dialog?.dismiss(); trimmer.setFadeLength(ms) },
+            ui.button("先不要") { dialog?.dismiss() },
+        )
     }
 
     private fun stepName(ms: Long) = if (ms < 1000) "0.${ms / 100} 秒" else "${ms / 1000} 秒"
@@ -435,21 +488,43 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun askName() {
+    private fun askName() = askName("${trimmer.state.songName}（剪輯）")
+
+    private fun askName(suggested: String) {
         trimmer.stop()
+        val format = trimmer.state.format
         val name = EditText(this).apply {
-            setText("${trimmer.state.songName}（剪輯）")
+            setText(suggested)
             textSize = 22f
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             contentDescription = "音樂名稱"
         }
         val body = ui.column(
             12, ui.label("長度 ${spokenLength(trimmer.state.selection.lengthMs)}。名字不改也可以，直接按「存檔」。"), name,
+            ui.button("格式：${format.label}（可以換）") { askFormat(name.text.toString()) },
         )
+        if (format == SaveFormat.IPHONE_RINGTONE && trimmer.state.selection.lengthMs > 30_000) {
+            body.addView(ui.label("iPhone 鈴聲要在 30 秒以內，這段太長了，可能不能用。", bold = true))
+        }
         showDialog(
             "取個名字", body,
             ui.button("存檔", "✓", primary = true) { dialog?.dismiss(); trimmer.save(name.text.toString()) },
             ui.button("先不要") { dialog?.dismiss() },
+        )
+    }
+
+    /** 選好格式後回到取名字的畫面，打好的名字還在。 */
+    private fun askFormat(name: String) {
+        val choices = SaveFormat.values().map { format ->
+            val selected = format == trimmer.state.format
+            ui.button("${format.label}\n${format.purpose}", if (selected) "✓" else "", selected) {
+                trimmer.setFormat(format)
+                askName(name)
+            }.apply { isSelected = selected }
+        }
+        showDialog(
+            "要存成哪一種？", ui.label("不確定的話，選 M4A 就好。"), *choices.toTypedArray(),
+            ui.button("回上一頁") { askName(name) },
         )
     }
 
@@ -459,7 +534,14 @@ class MainActivity : Activity() {
         val clip = trimmer.state.saved!!
         val info = ui.column(
             8, ui.label(clip.displayName, 22f, true),
-            ui.label("放在手機的「Music」資料夾，裡面的「${ClipExporter.FOLDER}」。"),
+            ui.label("放在手機的「${clip.format.folder}」資料夾，裡面的「${ClipExporter.FOLDER}」。"),
+            ui.label(
+                when (clip.format) {
+                    SaveFormat.RINGTONE -> "到手機的「設定」，找「聲音」裡的「鈴聲」，就能選這一首。"
+                    SaveFormat.IPHONE_RINGTONE -> "請傳到電腦，再用電腦放進 iPhone。"
+                    else -> ""
+                }
+            ).apply { if (text.isEmpty()) visibility = View.GONE },
         ).also { it.background = ui.box(ui.panel) }
         val listen = ui.button("再聽一次", "▶") { if (trimmer.state.playing) trimmer.stop() else trimmer.playClip() }
         val muted = ui.label("手機音量是 0，請按手機側邊的音量鍵調大聲。", bold = true)
@@ -472,7 +554,7 @@ class MainActivity : Activity() {
             ui.label("✓ 存好了！", 34f, true), ui.pad(info, 20, 18), listen, muted,
             ui.button("分享給親友", primary = true) {
                 trimmer.stop()
-                val share = Intent(Intent.ACTION_SEND).setType(ClipExporter.MIME)
+                val share = Intent(Intent.ACTION_SEND).setType(clip.format.mime)
                     .putExtra(Intent.EXTRA_STREAM, clip.uri)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 startActivity(Intent.createChooser(share, "分享給誰？"))
@@ -509,6 +591,8 @@ class MainActivity : Activity() {
                 item("用拖的", "用手指左右拖「開始」或「結束」，放開就會播給您聽。"),
                 item("微調", "按「早 1 秒」「晚 1 秒」慢慢調整。"),
                 item("調錯了", "按「回到上一步」。"),
+                item("聲音慢慢變化", "按「開頭漸漸大聲」或「結尾漸漸小聲」，再選要變化幾秒。再按一次就取消。"),
+                item("換格式或做鈴聲", "按「存起來」，再按「格式」，就可以選 MP3、鈴聲等等。"),
                 item("會不會弄壞原本的歌？", "不會。剪好的音樂會另外存成新檔案。"),
             ),
             okButton(),

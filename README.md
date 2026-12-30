@@ -7,17 +7,20 @@
 **下載安裝檔：** 到 [Releases](https://github.com/Li732375/MusicTrimmer/releases/latest) 下載最新的 `.apk`，安裝步驟請看同一頁的安裝引導 PDF。
 
 - 支援 Android 10（API 29）以上
-- App 本身不使用任何外部函式庫，APK 約 61 KB
-- 能打開手機支援解碼的格式（MP3、M4A、WAV、FLAC、OGG 等），存成 M4A（AAC，雙聲道約 192 kbps）
+- App 本身不使用任何外部函式庫，APK 約 77 KB；MP3 編碼器改寫自 [Shine](https://github.com/toots/shine)，原始碼直接放在專案裡
+- 能打開手機支援解碼的格式（MP3、M4A、WAV、FLAC、OGG 等）
+- 可以存成五種：M4A（預設，AAC 雙聲道約 192 kbps）、MP3（雙聲道 256 kbps）、WAV、手機鈴聲（MP3）、iPhone 鈴聲（M4R）
+- 淡入、淡出可以分開選，秒數共用：2、3（預設）、5 秒，或自己選 1 到 20 秒；最長不超過段落的一半。試聽和存檔用同一段程式（`ClipReader`），聽到的就是存下來的
 - 歌曲清單只列出 `Trimmer.FORMATS` 裡的格式；清單是空的或缺少資訊時，會請系統重新掃描 Music 與 Download
 - 三種找歌方式：最近（加入或打開過的時間）、資料夾、歌名（可搜尋）；打開紀錄只存在手機裡
-- 存在 `Music/音樂裁剪/`，不會更動原檔
+- 存在 `Music/音樂裁剪/`（鈴聲在 `Ringtones/音樂裁剪/`，M4R 在 `Download/音樂裁剪/`），不會更動原檔
 
 ## 測試
 
 裝置測試在 Android 10 與 15 都要通過：
 
 - `RoundTripTest`：各種格式（MP3 CBR／VBR、WAV、M4A、FLAC、Opus、AMR）解碼、裁剪、存檔後重新打開比對
+- `FormatTest`：每一種存檔格式的位置、長度、淡入淡出；WAV 逐位元比對，MP3 在各取樣率解碼後計算雜訊比
 - `StabilityTest`：反覆取消、連按、壞檔、快速播放停止
 - `SecurityTest`：假造或損壞的音樂檔、惡意檔名；加上 `-e rounds 100` 會測更多
 
@@ -46,6 +49,7 @@
 
 ## 版本
 
+- `v1.5`：可以加淡入、淡出，秒數可選；存檔時可選 M4A、MP3、WAV、手機鈴聲、iPhone 鈴聲；修正快存好時才取消會留下檔案
 - `v1.4`：改用正式金鑰簽章；加強對惡意檔案與檔名的防護
 - `v1.3`：打開歌曲和存檔更快
 - `v1.2`：可依最近、資料夾、歌名找歌；修正 Android 10 按選單鍵後按鍵沒反應
@@ -61,4 +65,6 @@
 
 ## 授權
 
-[MIT License](LICENSE)
+[MIT License](LICENSE)，但以下兩個檔案例外：
+
+- `audio/Mp3Encoder.kt` 和 `audio/Mp3Tables.kt` 改寫自 Shine 4.0.1，依 [LGPL 2.0 或更新版本](LICENSES/LGPL-2.0.txt) 授權。

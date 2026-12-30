@@ -8,6 +8,7 @@ import android.graphics.Rect
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import app.musictrimmer.audio.Fade
 import app.musictrimmer.audio.Selection
 import kotlin.math.abs
 
@@ -101,6 +102,7 @@ class WaveformView(context: Context, private val ui: Ui, private val trimmer: Tr
         paint.color = ui.panel
         canvas.drawRect(0f, lane, w, bottom, paint)
 
+        val fadeMs = Fade.lengthFor(s.lengthMs, state.fade.ms)
         val barWidth = ui.dp(3).toFloat()
         val bars = width / ui.dp(5)
         for (i in 0 until bars) {
@@ -113,6 +115,8 @@ class WaveformView(context: Context, private val ui: Ui, private val trimmer: Tr
             // 沒選到的部分又淡又矮，不只靠顏色區分
             var half = maxOf(ui.dp(2).toFloat(), peak * waveHeight * 0.45f)
             if (!selected) half /= 2
+            // 淡入淡出的地方畫矮一點，看得出聲音慢慢變化
+            else half = maxOf(ui.dp(2).toFloat(), half * state.fade.gain(((left + barWidth / 2) / w * s.totalMs).toLong() - s.startMs, s.lengthMs, fadeMs))
             paint.color = if (selected) ui.start else ui.outline
             if (!selected) paint.alpha = 130
             canvas.drawRoundRect(left, middle - half, left + barWidth, middle + half, barWidth, barWidth, paint)

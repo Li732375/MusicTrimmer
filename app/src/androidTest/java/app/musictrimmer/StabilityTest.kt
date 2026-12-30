@@ -9,6 +9,8 @@ import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.musictrimmer.audio.ClipExporter
+import app.musictrimmer.audio.Fade
+import app.musictrimmer.audio.SaveFormat
 import app.musictrimmer.audio.Selection
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -32,9 +34,9 @@ class StabilityTest {
     private val filesBefore = savedFiles()
 
     @After fun cleanUp() {
-        val uri = onMain { trimmer.state.saved?.uri }
+        val saved = onMain { trimmer.state.saved }
         onMain { trimmer.close(); activity.finish() }
-        if (uri != null) context.contentResolver.delete(uri, null, null)
+        if (saved != null) ClipExporter.delete(context, saved) // 測試裡可能已經刪掉了
     }
 
     @Test fun cancellingLoadAgainAndAgain() {
@@ -80,6 +82,45 @@ class StabilityTest {
         assertEquals(0, savedFiles() - filesBefore)
         onMain { trimmer.save("取消後再存") }
         waitFor { it.screen == Screen.DONE }
+    }
+
+    @Test fun cancellingEveryFormatLeavesNothingBehind() {
+        load(60.0)
+        for (format in SaveFormat.values()) for (wait in listOf(0L, 5L, 10L, 15L, 20L, 25L, 30L, 60L)) {
+            onMain { trimmer.setFormat(format); trimmer.save("取消") }
+            Thread.sleep(wait)
+            onMain {
+                // 短短幾十毫秒就存完的話，是真的存好了，不算取消
+                trimmer.state.saved?.let { if (trimmer.state.screen == Screen.DONE) ClipExporter.delete(context, it) }
+                trimmer.backToEdit()
+            }
+        }
+        Thread.sleep(1_000)
+        assertNull(trimmer.state.error)
+        assertEquals(0, savedFiles() - filesBefore)
+    }
+
+    @Test fun fadeButtons() {
+        load()
+        onMain {
+            repeat(31) { trimmer.toggleFadeIn(); trimmer.toggleFadeOut(); trimmer.nudgeStart(1) }
+            assertTrue(trimmer.state.fade.atStart && trimmer.state.fade.atEnd)
+            for (ms in listOf(2_000L, 5_000L, 7_000L, 0L, 99_000L)) {
+                trimmer.setFadeLength(ms)
+                assertEquals(ms.coerceIn(Fade.MIN_MS, Fade.MAX_MS), trimmer.state.fade.ms)
+            }
+            trimmer.toggleFadeIn()
+            trimmer.toggleFadeIn()
+            assertEquals("關掉再打開，秒數不變", Fade.MAX_MS, trimmer.state.fade.ms)
+            while (trimmer.canUndo) trimmer.undo()
+            assertTrue("淡入淡出還在，離開前要提醒", trimmer.state.unsaved)
+            trimmer.playClip()
+        }
+        Thread.sleep(500)
+        assertNull(trimmer.state.error)
+        // 換一首歌，要回到原本的樣子
+        load()
+        assertTrue(trimmer.state.fade == Fade() && trimmer.state.format == SaveFormat.M4A)
     }
 
     @Test fun rapidTapsAndUndo() {

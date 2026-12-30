@@ -14,8 +14,10 @@ import android.util.Log
 import app.musictrimmer.audio.AudioDecoder
 import app.musictrimmer.audio.ClipExporter
 import app.musictrimmer.audio.DecodedAudio
+import app.musictrimmer.audio.Fade
 import app.musictrimmer.audio.Job
 import app.musictrimmer.audio.PcmPlayer
+import app.musictrimmer.audio.SaveFormat
 import app.musictrimmer.audio.SavedClip
 import app.musictrimmer.audio.Selection
 import app.musictrimmer.audio.UserFacingException
@@ -36,6 +38,8 @@ data class UiState(
     val songName: String = "",
     val peaks: FloatArray = FloatArray(0),
     val selection: Selection = Selection.whole(Selection.MIN_MS),
+    val fade: Fade = Fade(),
+    val format: SaveFormat = SaveFormat.M4A,
     val stepMs: Long = 1_000,
     val unsaved: Boolean = false,
     val playing: Boolean = false,
@@ -247,7 +251,7 @@ class Trimmer(private val app: Context) {
         if (history.isEmpty()) return
         stop()
         val previous = history.removeAt(history.size - 1)
-        set(state.copy(selection = previous, unsaved = canUndo))
+        set(state.copy(selection = previous, unsaved = canUndo || state.fade.isOn))
     }
 
     private fun change(new: Selection, isEnd: Boolean) {
@@ -255,18 +259,37 @@ class Trimmer(private val app: Context) {
         history.add(state.selection)
         if (history.size > 100) history.removeAt(0)
         set(state.copy(selection = new, unsaved = true))
-        // 改開始點：從新的開頭播。改結束點：只播最後幾秒，馬上知道停在哪裡。
-        val from = if (isEnd) maxOf(new.startMs, new.endMs - END_PREVIEW_MS) else new.startMs
-        play(from, new.endMs, settleMs = 250)
+        preview(isEnd)
+    }
+
+    fun toggleFadeIn() = changeFade(state.fade.copy(atStart = !state.fade.atStart), isEnd = false)
+    fun toggleFadeOut() = changeFade(state.fade.copy(atEnd = !state.fade.atEnd), isEnd = true)
+
+    /** 換秒數後播給使用者聽；開頭和結尾都有時，播開頭。 */
+    fun setFadeLength(ms: Long) =
+        changeFade(state.fade.copy(ms = ms.coerceIn(Fade.MIN_MS, Fade.MAX_MS)), isEnd = !state.fade.atStart)
+
+    private fun changeFade(new: Fade, isEnd: Boolean) {
+        set(state.copy(fade = new, unsaved = true))
+        preview(isEnd)
+    }
+
+    /** 改開頭：從新的開頭播。改結尾：只播最後幾秒，馬上知道停在哪裡；有淡出時多播一點才聽得出來。 */
+    private fun preview(isEnd: Boolean) {
+        val s = state.selection
+        val length = END_PREVIEW_MS + if (state.fade.atEnd) state.fade.ms else 0
+        play(if (isEnd) maxOf(s.startMs, s.endMs - length) else s.startMs, s.endMs, state.fade, settleMs = 250)
     }
 
     // ---- 試聽 ----
 
-    fun playClip() = play(state.selection.startMs, state.selection.endMs)
+    fun playClip() = play(state.selection.startMs, state.selection.endMs, state.fade)
     fun playSongFrom(ms: Long) = play(ms, state.selection.totalMs)
 
-    private fun play(fromMs: Long, toMs: Long, settleMs: Long = 0) {
+    /** 聽整首歌時不套用 [fade]，才聽得清楚要從哪裡剪。 */
+    private fun play(fromMs: Long, toMs: Long, fade: Fade = Fade(), settleMs: Long = 0) {
         val source = audio ?: return
+        val clip = state.selection
         playJob?.cancel()
         if (audioManager.requestAudioFocus(focusRequest) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             stop()
@@ -279,7 +302,7 @@ class Trimmer(private val app: Context) {
             work = { job ->
                 Thread.sleep(settleMs) // 連續按按鈕時，只播最後一次
                 job.check()
-                PcmPlayer.play(source, fromMs, toMs, job) { ms ->
+                PcmPlayer.play(source, fromMs, toMs, clip, fade, job) { ms ->
                     main.post { if (!job.cancelled) set(state.copy(positionMs = ms)) }
                 }
             },
@@ -300,24 +323,30 @@ class Trimmer(private val app: Context) {
 
     // ---- 存檔 ----
 
+    fun setFormat(format: SaveFormat) = set(state.copy(format = format))
+
     fun save(name: String) {
         val source = audio ?: return
         if (state.screen != Screen.EDIT) return // 連按兩下只存一次
         stop()
-        val selection = state.selection
+        val (selection, fade, format) = Triple(state.selection, state.fade, state.format)
         set(state.copy(screen = Screen.SAVING, progress = 0))
         workJob = run(
-            work = { job -> ClipExporter.export(app, source, selection, name, job, progressReporter(job)) },
+            work = { job -> ClipExporter.export(app, source, selection, name, job, format, fade, progressReporter(job)) },
             done = { clip -> set(state.copy(screen = Screen.DONE, saved = clip, unsaved = false)) },
             failed = { e ->
                 Log.w("MusicTrimmer", "Cannot save", e)
                 set(state.copy(
                     screen = Screen.EDIT,
-                    error =
-                        if (spaceIsLow()) "手機空間不夠，沒有存成功。您選好的段落還在，清出空間後再按一次「存起來」。"
-                        else "沒有存成功。您選好的段落還在，請再按一次「存起來」。",
+                    error = when {
+                        e is UserFacingException -> e.message
+                        spaceIsLow() -> "手機空間不夠，沒有存成功。您選好的段落還在，清出空間後再按一次「存起來」。"
+                        else -> "沒有存成功。您選好的段落還在，請再按一次「存起來」。"
+                    },
                 ))
             },
+            // 快存好時才按取消：檔案已經在手機裡了，要刪掉
+            dropped = { clip -> Thread { ClipExporter.delete(app, clip) }.start() },
         )
     }
 
@@ -341,13 +370,15 @@ class Trimmer(private val app: Context) {
         onChange?.invoke()
     }
 
-    /** 在背景執行 [work]，結果回到主執行緒；取消後就不再回報任何結果。 */
-    private fun <T> run(work: (Job) -> T, done: (T) -> Unit, failed: (Throwable) -> Unit): Job {
+    /** 在背景執行 [work]，結果回到主執行緒；取消後就不再回報，來不及停下的結果交給 [dropped]。 */
+    private fun <T> run(
+        work: (Job) -> T, done: (T) -> Unit, failed: (Throwable) -> Unit, dropped: (T) -> Unit = {},
+    ): Job {
         val job = Job()
         Thread {
             try {
                 val result = work(job)
-                main.post { if (!job.cancelled) done(result) }
+                main.post { if (!job.cancelled) done(result) else dropped(result) }
             } catch (_: CancellationException) {
             } catch (e: Throwable) { // 包含記憶體不足：說明打不開，不要閃退
                 main.post { if (!job.cancelled) failed(e) }

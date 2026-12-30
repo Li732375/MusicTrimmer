@@ -3,7 +3,6 @@ package app.musictrimmer.audio
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import java.io.RandomAccessFile
 
 object PcmPlayer {
 
@@ -12,10 +11,11 @@ object PcmPlayer {
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
         .build()
 
-    /** 播放一段聲音，播完才返回；取消 [job] 就會停止。 */
-    fun play(audio: DecodedAudio, fromMs: Long, toMs: Long, job: Job, onPosition: (Long) -> Unit) {
-        val firstFrame = audio.frameAt(fromMs)
-        val totalFrames = audio.frameAt(toMs) - firstFrame
+    /** 播放一段聲音，播完才返回；取消 [job] 就會停止。[clip] 是淡入淡出的範圍。 */
+    fun play(
+        audio: DecodedAudio, fromMs: Long, toMs: Long, clip: Selection, fade: Fade, job: Job, onPosition: (Long) -> Unit,
+    ) {
+        val totalFrames = audio.frameAt(toMs) - audio.frameAt(fromMs)
         if (totalFrames <= 0) return
 
         val mask = if (audio.channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
@@ -40,17 +40,14 @@ object PcmPlayer {
         )
 
         try {
-            RandomAccessFile(audio.file, "r").use { file ->
-                file.seek(firstFrame * audio.frameBytes)
+            ClipReader(audio, fromMs, toMs, clip, fade).use { reader ->
                 track.play()
                 val chunk = ByteArray(1024 * audio.frameBytes)
-                var remaining = totalFrames * audio.frameBytes
-                while (remaining > 0) {
+                while (true) {
                     job.check()
-                    val n = minOf(remaining, chunk.size.toLong()).toInt()
-                    file.readFully(chunk, 0, n)
-                    if (track.write(chunk, 0, n) < 0) return
-                    remaining -= n
+                    val frames = reader.read(chunk, 1024)
+                    if (frames == 0) break
+                    if (track.write(chunk, 0, frames * audio.frameBytes) < 0) return
                     report()
                 }
             }
